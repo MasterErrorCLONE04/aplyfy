@@ -1,0 +1,160 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: aplyfy-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aplyfy}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aplyfy_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-aplyfy}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aplyfy} -d ${POSTGRES_DB:-aplyfy}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - aplyfy_internal
+
+  redis:
+    image: redis:7-alpine
+    container_name: aplyfy-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - aplyfy_internal
+
+  browser:
+    image: mcr.microsoft.com/playwright:v1.50.0-noble
+    container_name: aplyfy-browser
+    restart: unless-stopped
+    ipc: host
+    command: ["npx", "-y", "playwright@1.50.0", "run-server", "--port", "3001", "--host", "0.0.0.0"]
+    expose:
+      - "3001"
+    networks:
+      - aplyfy_internal
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: aplyfy-api
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://aplyfy:aplyfy_secret@postgres:5432/aplyfy}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      USE_CELERY_WORKER: ${USE_CELERY_WORKER:-true}
+      JWT_SECRET: ${JWT_SECRET:-aplyfy-dev-secret-change-in-production-2026}
+      AI_PROVIDER: ${AI_PROVIDER:-auto}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-openrouter/free}
+      OPENROUTER_API_URL: ${OPENROUTER_API_URL:-https://openrouter.ai/api/v1}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      PLAYWRIGHT_WS_ENDPOINT: ${PLAYWRIGHT_WS_ENDPOINT:-ws://browser:3001}
+      PUBLIC_FRONTEND_URL: ${PUBLIC_FRONTEND_URL:-http://localhost:3000}
+      MERCADOPAGO_ACCESS_TOKEN: ${MERCADOPAGO_ACCESS_TOKEN:-}
+      NEXT_PUBLIC_MERCADOPAGO_APP_ID: ${NEXT_PUBLIC_MERCADOPAGO_APP_ID:-}
+      MERCADOPAGO_CLIENT_SECRET: ${MERCADOPAGO_CLIENT_SECRET:-}
+      MERCADOPAGO_REDIRECT_URI: ${MERCADOPAGO_REDIRECT_URI:-http://localhost:3000/dashboard/tiendas}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend/src:/app/src
+      - storage_data:/app/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - aplyfy_internal
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: aplyfy-worker
+    restart: unless-stopped
+    command: ["uv", "run", "celery", "-A", "backend.worker.celery_app", "worker", "--loglevel=info"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://aplyfy:aplyfy_secret@postgres:5432/aplyfy}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      USE_CELERY_WORKER: "true"
+      AI_PROVIDER: ${AI_PROVIDER:-auto}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-openrouter/free}
+      OPENROUTER_API_URL: ${OPENROUTER_API_URL:-https://openrouter.ai/api/v1}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      PLAYWRIGHT_WS_ENDPOINT: ${PLAYWRIGHT_WS_ENDPOINT:-ws://browser:3001}
+      PUBLIC_FRONTEND_URL: ${PUBLIC_FRONTEND_URL:-http://localhost:3000}
+      MERCADOPAGO_ACCESS_TOKEN: ${MERCADOPAGO_ACCESS_TOKEN:-}
+      NEXT_PUBLIC_MERCADOPAGO_APP_ID: ${NEXT_PUBLIC_MERCADOPAGO_APP_ID:-}
+      MERCADOPAGO_CLIENT_SECRET: ${MERCADOPAGO_CLIENT_SECRET:-}
+      MERCADOPAGO_REDIRECT_URI: ${MERCADOPAGO_REDIRECT_URI:-http://localhost:3000/dashboard/tiendas}
+    volumes:
+      - ./backend/src:/app/src
+      - storage_data:/app/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - aplyfy_internal
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: aplyfy-frontend
+    restart: unless-stopped
+    environment:
+      INTERNAL_API_URL: http://api:8000
+      NEXT_PUBLIC_API_ORIGIN: http://localhost:8000
+      NEXT_PUBLIC_MERCADOPAGO_APP_ID: ${NEXT_PUBLIC_MERCADOPAGO_APP_ID:-}
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000 >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - aplyfy_internal
+
+volumes:
+  postgres_data:
+  redis_data:
+  storage_data:
+
+networks:
+  aplyfy_internal:
+    driver: bridge

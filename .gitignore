@@ -1,0 +1,18 @@
+# Secrets & Env
+.env
+.env.*
+!.env.example
+
+# Python / Backend
+__pycache__/
+*.py[cod]
+backend/.venv/
+backend/*.db
+backend/storage/
+.pytest_cache/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+*.tsbuildinfo

@@ -18,11 +18,14 @@ class Settings(BaseSettings):
     AI_PROVIDER: str = "auto"
     OPENROUTER_API_KEY: str = ""
     OPENROUTER_MODEL: str = "openrouter/free"
+    OPENROUTER_IMAGE_MODEL: str = "google/gemini-2.5-flash-image"
     OPENROUTER_API_URL: str = "https://openrouter.ai/api/v1"
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_IMAGE_MODEL: str = "gemini-2.5-flash-image"
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL: str = "gpt-4o-mini"
+    ENABLE_AUTO_STUDIO_PHOTOS: bool = True
 
     # Optional remote Playwright browser endpoint (Docker service)
     PLAYWRIGHT_WS_ENDPOINT: str = ""

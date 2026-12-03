@@ -116,6 +116,7 @@ export function StudioWorkspace({ initialPageId, initialJobId }: StudioWorkspace
 
   // Editor state
   const [regeneratingBlock, setRegeneratingBlock] = useState<string | null>(null);
+  const [enhancingPhotoMode, setEnhancingPhotoMode] = useState<string | null>(null);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [extractingPalette, setExtractingPalette] = useState(false);
   const [expandedSectionIdx, setExpandedSectionIdx] = useState<number | null>(0);
@@ -619,6 +620,67 @@ export function StudioWorkspace({ initialPageId, initialJobId }: StudioWorkspace
     });
   };
 
+  const handleEnhanceStudioPhoto = async (
+    mode: "hero_studio" | "editorial_lifestyle" | "macro_detail",
+    sourceUrl?: string
+  ) => {
+    if (!page) return;
+    setEnhancingPhotoMode(mode);
+    try {
+      const res = await apiFetch<{
+        url: string;
+        provider: string;
+        mode: string;
+        images: string[];
+      }>(`/pages/${page.id}/studio-photo`, {
+        method: "POST",
+        body: JSON.stringify({
+          source_image_url: sourceUrl || undefined,
+          mode,
+          set_as_cover: mode === "hero_studio",
+        }),
+      });
+      const nextImages = res.images || [];
+      setImageText(nextImages.join("\n"));
+      setPage((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          product: {
+            ...prev.product,
+            assets: nextImages.map((url, idx) => ({
+              id: prev.product.assets[idx]?.id || `studio-${idx}`,
+              url,
+              alt_text: prev.title,
+              position: idx,
+            })),
+          },
+          sections: prev.sections.map((s) =>
+            s.section_type === "gallery"
+              ? { ...s, content: { ...(s.content || {}), images: nextImages } }
+              : s
+          ),
+        };
+      });
+      const labelMap: Record<string, string> = {
+        hero_studio: "Hero de estudio blanco",
+        editorial_lifestyle: "Foto editorial lifestyle",
+        macro_detail: "Toma macro de detalle",
+      };
+      const engineLabel =
+        res.provider === "gemini"
+          ? "Gemini IA"
+          : res.provider === "openrouter"
+            ? "IA Generativa"
+            : "Estudio Local";
+      toast.success(`${labelMap[mode] || "Foto"} lista (${engineLabel})`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "No se pudo mejorar la foto con IA");
+    } finally {
+      setEnhancingPhotoMode(null);
+    }
+  };
+
   const handleUploadImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !page) return;
@@ -1038,6 +1100,21 @@ export function StudioWorkspace({ initialPageId, initialJobId }: StudioWorkspace
                 <div className="grid gap-1.5">
                   <button
                     type="button"
+                    disabled={enhancingPhotoMode !== null}
+                    onClick={() => void handleEnhanceStudioPhoto("hero_studio")}
+                    className="flex items-center justify-between rounded-xl border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-800 transition hover:bg-zinc-50 disabled:opacity-50 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Sparkles className="h-3.5 w-3.5 text-zinc-500" />
+                      Mejorar foto Hero con IA (estudio blanco)
+                    </span>
+                    {enhancingPhotoMode === "hero_studio" && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
                     disabled={extractingPalette}
                     onClick={() => void handleExtractPalette()}
                     className="flex items-center justify-between rounded-xl border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-800 transition hover:bg-zinc-50 disabled:opacity-50 cursor-pointer"
@@ -1082,6 +1159,87 @@ export function StudioWorkspace({ initialPageId, initialJobId }: StudioWorkspace
           ) : leftTab === "blocks" ? (
             /* STATE C2: Visual Blocks & Theme Editor */
             <div className="space-y-4">
+              {/* Design Archetype Selector */}
+              <div className="space-y-2.5 rounded-2xl border border-zinc-200/80 bg-zinc-50/60 p-3.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-zinc-900">Arquetipo de Landing</span>
+                  <span className="rounded-md bg-white px-2 py-0.5 text-[10px] font-medium text-zinc-500 ring-1 ring-zinc-200/80">
+                    Solo Landing
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  {[
+                    {
+                      id: "flagship_tech",
+                      label: "Flagship Tech",
+                      hint: "Apple · OPPO",
+                      bundles: false,
+                      layout: "editorial",
+                    },
+                    {
+                      id: "editorial_boutique",
+                      label: "Editorial",
+                      hint: "Moda · Hogar",
+                      bundles: true,
+                      layout: "boutique",
+                    },
+                    {
+                      id: "dtc_conversion",
+                      label: "DTC Conversión",
+                      hint: "Oferta · Packs",
+                      bundles: true,
+                      layout: "editorial",
+                    },
+                    {
+                      id: "showroom_ticket",
+                      label: "Showroom",
+                      hint: "Alto valor",
+                      bundles: false,
+                      layout: "showcase",
+                    },
+                  ].map((arch) => {
+                    const currentArch =
+                      page.theme_config?.design_archetype || "dtc_conversion";
+                    const active = currentArch === arch.id;
+                    return (
+                      <button
+                        key={arch.id}
+                        type="button"
+                        onClick={() => {
+                          setPreviewFormat("landing");
+                          setPage({
+                            ...page,
+                            theme_config: {
+                              ...page.theme_config,
+                              design_archetype: arch.id,
+                              bundles_enabled: arch.bundles,
+                              layout_variant: arch.layout,
+                            },
+                          });
+                        }}
+                        className={`flex flex-col items-start rounded-xl border px-2.5 py-2 text-left transition cursor-pointer ${
+                          active
+                            ? "border-zinc-950 bg-zinc-950 text-white"
+                            : "border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50"
+                        }`}
+                      >
+                        <span className="text-[11px] font-semibold leading-tight">
+                          {arch.label}
+                        </span>
+                        <span
+                          className={`mt-0.5 text-[10px] leading-tight ${
+                            active ? "text-zinc-300" : "text-zinc-400"
+                          }`}
+                        >
+                          {arch.hint}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Theme Palette & Layout Variant */}
               <div className="space-y-3 rounded-2xl border border-zinc-200/80 bg-zinc-50/60 p-3.5">
                 <div className="flex items-center justify-between">
@@ -1594,6 +1752,49 @@ export function StudioWorkspace({ initialPageId, initialJobId }: StudioWorkspace
                         onChange={handleUploadImageFile}
                       />
                     </label>
+                  </div>
+                </div>
+
+                {/* AI Photo Studio Bar */}
+                <div className="space-y-2 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-900">
+                      <Sparkles className="h-3 w-3 text-zinc-600" />
+                      Estudio Fotográfico IA
+                    </span>
+                    <span className="text-[10px] text-zinc-400">
+                      {selectedGalleryIdxs.length === 1
+                        ? `Foto #${selectedGalleryIdxs[0] + 1}`
+                        : "Portada"}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {[
+                      { id: "hero_studio" as const, label: "Hero blanco" },
+                      { id: "editorial_lifestyle" as const, label: "Lifestyle" },
+                      { id: "macro_detail" as const, label: "Macro" },
+                    ].map((m) => {
+                      const busy = enhancingPhotoMode === m.id;
+                      const srcUrl =
+                        selectedGalleryIdxs.length === 1
+                          ? galleryUrls[selectedGalleryIdxs[0]]
+                          : galleryUrls[0];
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          disabled={enhancingPhotoMode !== null || !srcUrl}
+                          onClick={() => void handleEnhanceStudioPhoto(m.id, srcUrl)}
+                          className="inline-flex items-center justify-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-[11px] font-medium text-zinc-800 transition hover:bg-zinc-950 hover:text-white disabled:opacity-50 cursor-pointer"
+                        >
+                          {busy ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <span>{m.label}</span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 

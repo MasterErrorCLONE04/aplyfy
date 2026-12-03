@@ -27,8 +27,13 @@ from backend.schemas import (
     ProductReviewOut,
 )
 from backend.security import get_current_user
-from backend.services.ai_pipeline import regenerate_section_with_ai
+from backend.services.ai_pipeline import (
+    build_archetype_highlights,
+    classify_design_archetype,
+    regenerate_section_with_ai,
+)
 from backend.services.color_palette import extract_palette_from_images
+from backend.services.image_studio import generate_studio_photo
 from backend.utils import slugify
 
 router = APIRouter(prefix="/pages", tags=["Landing Pages y Editor"])
@@ -165,17 +170,51 @@ async def claim_onboarding_preview(
                 )
             )
 
+    arch_info = classify_design_archetype(
+        title=data.title,
+        description=data.description,
+        sale_price=sale_price,
+        currency=curr,
+    )
+    default_benefits = [
+        {
+            "title": "Uso práctico desde el primer minuto",
+            "description": "Listo para usar sin configuraciones complicadas ni accesorios extra.",
+        },
+        {
+            "title": "Materiales duraderos y acabado limpio",
+            "description": "Pensado para resistir el uso frecuente manteniendo una estética cuidada.",
+        },
+        {
+            "title": "Respaldo directo y entrega protegida",
+            "description": f"Atención personalizada pre y post venta directamente con {store.name}.",
+        },
+        {
+            "title": "Experiencia de compra sin fricción",
+            "description": "Confirma tu pedido por WhatsApp o paga en línea en segundos.",
+        },
+    ]
+    spec_highlights, bento_features = build_archetype_highlights(
+        title=data.title,
+        specs=product.specs_json,
+        benefits=default_benefits,
+        archetype=arch_info["design_archetype"],
+    )
+
     resolved_layout = (
         data.layout_variant
         if data.layout_variant in ("editorial", "boutique", "showcase")
-        else "editorial"
+        else arch_info["layout_variant"]
     )
     theme_config = {
         **(data.palette or {}),
         "badge": "Diseño editorial IA",
         "style": data.tone,
         "layout_variant": resolved_layout,
-        "bundles_enabled": True,
+        "design_archetype": arch_info["design_archetype"],
+        "bundles_enabled": arch_info["bundles_enabled"],
+        "spec_highlights": spec_highlights,
+        "bento_features": bento_features,
     }
 
     subtitle = (
@@ -628,6 +667,84 @@ async def reextract_page_palette(
     page.updated_at = datetime.now(timezone.utc)
     await db.commit()
     return {"theme_config": merged_theme}
+
+
+class StudioPhotoRequest(BaseModel):
+    source_image_url: str | None = Field(default=None, max_length=2000)
+    mode: str = Field(default="hero_studio", max_length=32)
+    set_as_cover: bool = Field(default=True)
+
+
+@router.post("/{page_id}/studio-photo")
+async def generate_page_studio_photo(
+    page_id: str,
+    data: StudioPhotoRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    page = await load_owned_page(page_id, current_user.id, db)
+    gallery_sec = next((s for s in page.sections if s.section_type == "gallery"), None)
+    current_images: list[str] = list(
+        (gallery_sec.content or {}).get("images")
+        if gallery_sec and (gallery_sec.content or {}).get("images")
+        else [a.url for a in sorted(page.product.assets, key=lambda x: x.position)]
+    )
+
+    source_url = (data.source_image_url or "").strip() or (current_images[0] if current_images else "")
+    if not source_url:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No hay una foto base disponible para mejorar.",
+        )
+
+    archetype = str((page.theme_config or {}).get("design_archetype") or "flagship_tech")
+    res = await generate_studio_photo(
+        source_image_url=source_url,
+        product_title=page.title,
+        mode=data.mode,
+        archetype=archetype,
+        allow_local_fallback=True,
+    )
+    if not res or not res.get("url"):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="No se pudo generar la fotografía de estudio.",
+        )
+
+    new_url = res["url"]
+    cleaned = [u for u in current_images if u != new_url]
+    if data.set_as_cover and data.mode == "hero_studio":
+        next_images = [new_url, *cleaned]
+    elif len(cleaned) >= 1 and data.mode in ("editorial_lifestyle", "macro_detail"):
+        # Insert right after cover so it powers the Bento editorial cards immediately
+        next_images = [cleaned[0], new_url, *cleaned[1:]]
+    else:
+        next_images = [new_url, *cleaned]
+
+    # Sync Product Assets
+    await db.execute(delete(Asset).where(Asset.product_id == page.product_id))
+    for idx, url in enumerate(next_images):
+        db.add(
+            Asset(
+                product_id=page.product_id,
+                url=url,
+                alt_text=page.title[:280],
+                position=idx,
+            )
+        )
+
+    if gallery_sec:
+        gallery_sec.content = {**(gallery_sec.content or {}), "images": next_images}
+
+    page.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+
+    return {
+        "url": new_url,
+        "provider": res["provider"],
+        "mode": res["mode"],
+        "images": next_images,
+    }
 
 
 @router.delete("/{page_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -16,7 +16,11 @@ from backend.schemas import (
     PublicOrderTrackOut,
     StoreOut,
 )
-from backend.services.ai_pipeline import estimate_category_price
+from backend.services.ai_pipeline import (
+    build_archetype_highlights,
+    classify_design_archetype,
+    estimate_category_price,
+)
 from backend.services.color_palette import extract_palette_from_images
 from backend.services.extractor import extract_product_from_url
 from backend.services.mercadopago import (
@@ -369,13 +373,28 @@ async def public_preview_extract(payload: PublicPreviewExtractRequest) -> dict:
         sale_price = estimate_category_price(extracted.get("title") or "Producto", curr)
 
     compare_at_price = round(sale_price * 1.25, 0 if curr in {"COP", "CLP", "ARS"} else 2)
+    title_val = extracted.get("title") or "Producto seleccionado"
+    desc_val = (extracted.get("description") or "")[:240]
+    specs_val = (extracted.get("specs") or [])[:8]
+    arch_info = classify_design_archetype(
+        title=title_val,
+        description=desc_val,
+        sale_price=sale_price,
+        currency=curr,
+    )
+    spec_highlights, bento_features = build_archetype_highlights(
+        title=title_val,
+        specs=specs_val,
+        benefits=[],
+        archetype=arch_info["design_archetype"],
+    )
 
     return {
-        "title": extracted.get("title") or "Producto seleccionado",
-        "description": (extracted.get("description") or "")[:240],
+        "title": title_val,
+        "description": desc_val,
         "images": images,
         "variants": (extracted.get("variants") or ["Estándar"])[:4],
-        "specs": (extracted.get("specs") or [])[:8],
+        "specs": specs_val,
         "reviews": (extracted.get("reviews") or [])[:6],
         "rating": extracted.get("rating") or 4.9,
         "review_count": extracted.get("review_count") or 85,
@@ -383,4 +402,8 @@ async def public_preview_extract(payload: PublicPreviewExtractRequest) -> dict:
         "compare_at_price": compare_at_price,
         "currency": curr,
         "palette": palette,
+        "design_archetype": arch_info["design_archetype"],
+        "bundles_enabled": arch_info["bundles_enabled"],
+        "spec_highlights": spec_highlights,
+        "bento_features": bento_features,
     }

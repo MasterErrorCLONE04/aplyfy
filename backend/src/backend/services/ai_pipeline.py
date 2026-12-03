@@ -5,6 +5,7 @@ from typing import Any
 
 from backend.config import get_settings
 from backend.services.color_palette import extract_palette_from_images
+from backend.services.image_studio import generate_studio_photo
 
 settings = get_settings()
 
@@ -153,6 +154,136 @@ def estimate_category_price(title: str, currency: str = "USD") -> float:
     if curr in ("COP", "CLP", "ARS"):
         return float(int(round(raw / 1000.0)) * 1000 - 100) if raw >= 5000 else round(raw, 0)
     return round(raw, 2)
+
+
+VALID_ARCHETYPES = ("flagship_tech", "editorial_boutique", "dtc_conversion", "showroom_ticket")
+
+
+def classify_design_archetype(
+    title: str,
+    category: str = "",
+    description: str = "",
+    sale_price: float = 0.0,
+    currency: str = "COP",
+    requested_archetype: str = "auto",
+) -> dict[str, Any]:
+    """
+    Classifies a product into one of 4 full design archetypes based on semantics & ticket size:
+    - flagship_tech (OPPO / Apple flagship style)
+    - showroom_ticket (Vehicles, motorcycles, furniture, high-ticket)
+    - editorial_boutique (Beauty, fashion, decor, lifestyle)
+    - dtc_conversion (Home, kitchen, gadgets, fitness, pets)
+    """
+    text = f"{title} {category} {description}".lower()
+    curr = (currency or "COP").upper()
+    is_very_high_ticket = (
+        (curr == "COP" and sale_price >= 8_000_000)
+        or (curr == "USD" and sale_price >= 2_000)
+        or (curr == "MXN" and sale_price >= 35_000)
+    )
+
+    if requested_archetype in VALID_ARCHETYPES:
+        archetype = requested_archetype
+    elif is_very_high_ticket or any(
+        w in text
+        for w in [
+            "carro", "coche", "auto ", "vehículo", "vehiculo", "camioneta", "suv",
+            "moto ", "motocicleta", "scooter eléctrico", "bicicleta eléctrica", "ebike",
+            "maquinaria", "tractor", "inmueble", "apartamento", "sofá seccional",
+        ]
+    ):
+        archetype = "showroom_ticket"
+    elif any(
+        w in text
+        for w in [
+            "celular", "smartphone", "teléfono", "telefono", "oppo", "iphone", "samsung",
+            "xiaomi", "redmi", "poco", "motorola", "pixel", "huawei", "honor", "realme",
+            "tablet", "ipad", "laptop", "portátil", "portatil", "macbook", "notebook",
+            "monitor", "consola", "ps5", "xbox", "nintendo", "drone", "cámara", "camara",
+            "audífono", "audifono", "auricular", "airpods", "smartwatch", "reloj inteligente",
+            "impresora 3d", "proyector", "teclado mecánico", "teclado mecanico",
+        ]
+    ):
+        archetype = "flagship_tech"
+    elif any(
+        w in text
+        for w in [
+            "skincare", "sérum", "serum", "crema facial", "perfume", "fragancia", "maquillaje",
+            "belleza", "cosmético", "cosmetico", "moda", "vestido", "chaqueta", "bolso",
+            "cartera", "joya", "collar", "anillo", "lámpara", "lampara", "vela aromática",
+            "decoración", "decoracion", "zapatilla", "tacón", "tacon",
+        ]
+    ):
+        archetype = "editorial_boutique"
+    else:
+        archetype = "dtc_conversion"
+
+    bundles_enabled = archetype in ("editorial_boutique", "dtc_conversion")
+    layout_map = {
+        "flagship_tech": "showcase",
+        "showroom_ticket": "editorial",
+        "editorial_boutique": "boutique",
+        "dtc_conversion": "editorial",
+    }
+    return {
+        "design_archetype": archetype,
+        "bundles_enabled": bundles_enabled,
+        "layout_variant": layout_map[archetype],
+    }
+
+
+def build_archetype_highlights(
+    title: str,
+    specs: list[dict[str, Any]],
+    benefits: list[dict[str, Any]],
+    archetype: str,
+) -> tuple[list[str], list[dict[str, str]]]:
+    """
+    Produces 3 concise hero spec highlights (e.g. '200MP | 8000 mAh | 120Hz')
+    and 4 Bento feature cards tailored to the archetype.
+    """
+    spec_highlights: list[str] = []
+    for sp in specs[:5]:
+        val = str(sp.get("value") or "").strip()
+        lbl = str(sp.get("label") or "").strip()
+        if val and len(val) <= 32 and not any(
+            bad in val.lower() for bad in ("aliexpress", "temu", "shein", "china")
+        ):
+            spec_highlights.append(f"{lbl}: {val}" if len(f"{lbl}: {val}") <= 34 else val)
+        if len(spec_highlights) >= 3:
+            break
+
+    if len(spec_highlights) < 3:
+        defaults = {
+            "flagship_tech": ["Rendimiento de nueva generación", "Diseño ultra delgado", "Garantía oficial directa"],
+            "showroom_ticket": ["Entrega certificada", "Asesoría personalizada", "Financiación y respaldo"],
+            "editorial_boutique": ["Acabado editorial", "Edición seleccionada", "Envío protegido"],
+            "dtc_conversion": ["Listo para usar", "Envío coordinado", "Compra protegida"],
+        }.get(archetype, ["Calidad garantizada", "Envío rápido", "Atención directa"])
+        for d in defaults:
+            if len(spec_highlights) < 3 and d not in spec_highlights:
+                spec_highlights.append(d)
+
+    bento_features: list[dict[str, str]] = []
+    for idx, b in enumerate(benefits[:4]):
+        bento_features.append(
+            {
+                "eyebrow": f"Destacado 0{idx + 1}",
+                "title": str(b.get("title") or title)[:70],
+                "description": str(b.get("description") or "")[:160],
+            }
+        )
+    while len(bento_features) < 4:
+        n = len(bento_features) + 1
+        bento_features.append(
+            {
+                "eyebrow": f"Detalle 0{n}",
+                "title": "Ingeniería y acabado superior" if archetype == "flagship_tech" else "Pensado para durar",
+                "description": "Cada componente ha sido seleccionado para ofrecer una experiencia fluida, confiable y sin fricción.",
+            }
+        )
+
+    return spec_highlights[:3], bento_features[:4]
 
 
 async def run_six_agent_pipeline(
@@ -355,25 +486,65 @@ async def run_six_agent_pipeline(
         "Titulares persuasivos, beneficios, FAQs y bloque de reseñas estructurados.",
     )
 
-    # Agent 5: Designer — Extract REAL color palette from product images & pick layout template
+    # Agent 5: Designer — Extract REAL color palette from product images & classify Design Archetype
     image_palette = await extract_palette_from_images(extracted.get("images") or [])
+
+    arch_info = classify_design_archetype(
+        title=commercial_title or raw_title,
+        category=category,
+        description=subtitle or extracted.get("description") or "",
+        sale_price=sale_price,
+        currency=effective_currency,
+        requested_archetype=layout_variant if layout_variant in VALID_ARCHETYPES else "auto",
+    )
 
     resolved_layout = layout_variant
     if resolved_layout not in ("editorial", "boutique", "showcase"):
-        lower_cat = f"{category} {raw_title}".lower()
-        if any(w in lower_cat for w in ["moda", "ropa", "zapato", "tacón", "bolso", "hogar", "sofá", "sillón", "decora", "belleza", "joya", "perfume"]):
-            resolved_layout = "boutique"
-        elif any(w in lower_cat for w in ["tech", "gamer", "consola", "reloj", "watch", "audio", "audífono", "electr", "pro"]):
-            resolved_layout = "showcase"
-        else:
-            resolved_layout = "editorial"
+        resolved_layout = arch_info["layout_variant"]
+
+    spec_highlights, bento_features = build_archetype_highlights(
+        title=commercial_title or raw_title,
+        specs=extracted.get("specs") or [],
+        benefits=benefits,
+        archetype=arch_info["design_archetype"],
+    )
+
+    # Agent 5A: AI Photo Studio — Automatically generate a clean Hero Studio shot when image AI is available
+    raw_images: list[str] = list(extracted.get("images") or [])
+    if (
+        settings.ENABLE_AUTO_STUDIO_PHOTOS
+        and raw_images
+        and (settings.GEMINI_API_KEY or settings.OPENROUTER_API_KEY)
+    ):
+        try:
+            studio_res = await generate_studio_photo(
+                source_image_url=raw_images[0],
+                product_title=commercial_title or raw_title,
+                mode="hero_studio",
+                archetype=arch_info["design_archetype"],
+                allow_local_fallback=False,
+            )
+            if studio_res and studio_res.get("url"):
+                raw_images = [studio_res["url"], *raw_images]
+                extracted["images"] = raw_images
+                await record_step(
+                    "photo_studio",
+                    "Estudio Fotográfico IA",
+                    82,
+                    f"Fotografía Hero de estudio generada con IA ({studio_res['provider']}).",
+                )
+        except Exception:
+            pass
 
     theme_config = {
         **image_palette,
         "badge": badge_text,
         "style": tone,
         "layout_variant": resolved_layout,
-        "bundles_enabled": True,
+        "design_archetype": arch_info["design_archetype"],
+        "bundles_enabled": arch_info["bundles_enabled"],
+        "spec_highlights": spec_highlights,
+        "bento_features": bento_features,
     }
 
     sections = [

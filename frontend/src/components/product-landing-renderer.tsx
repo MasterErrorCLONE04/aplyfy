@@ -24,6 +24,8 @@ import { formatPrice, type LandingPageDetail, type PageSection } from "@/lib/api
 import { resolveTheme } from "@/lib/theme";
 import { CollectionCatalogSection, type CatalogItem } from "@/components/collection-catalog-section";
 import { StoreFooterBar } from "@/components/store-footer-bar";
+import { FlagshipTechRenderer } from "@/components/flagship-tech-renderer";
+import { ShowroomRenderer } from "@/components/showroom-renderer";
 
 interface ProductLandingRendererProps {
   page: LandingPageDetail;
@@ -57,7 +59,27 @@ function Stars({ value, size = "h-3.5 w-3.5" }: { value: number; size?: string }
   );
 }
 
-export function ProductLandingRenderer({
+export function ProductLandingRenderer(props: ProductLandingRendererProps) {
+  const isCollection = props.page.theme_config?.page_mode === "collection";
+  const archetype = String(props.page.theme_config?.design_archetype || "");
+  if (!isCollection) {
+    if (archetype === "flagship_tech") {
+      return (
+        <FlagshipTechRenderer
+          page={props.page}
+          previewMode={props.previewMode}
+          onNavigateToStore={props.onNavigateToStore}
+        />
+      );
+    }
+    if (archetype === "showroom_ticket") {
+      return <ShowroomRenderer page={props.page} previewMode={props.previewMode} />;
+    }
+  }
+  return <DefaultProductLandingRenderer {...props} />;
+}
+
+function DefaultProductLandingRenderer({
   page,
   previewMode = false,
   onNavigateToStore,
